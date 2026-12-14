@@ -4,8 +4,10 @@ from pathlib import Path
 
 backend = Path("backend/main.py")
 frontend = Path("src/main.jsx")
+styles = Path("src/style.css")
 b = backend.read_text()
 f = frontend.read_text()
+c = styles.read_text()
 
 def replace_once(source, old, new, label):
     count = source.count(old)
@@ -116,7 +118,9 @@ f2 = replace_once(f2,
 "setShows(showResult.value.map(x => ({...x, poster:x.poster || '/api/tmdb/poster?kind=tv&title='+encodeURIComponent(x.title)+'&year='+(x.year||''), genre:'', rating:'—', color:'green', type:'TV'})))",
 'TV poster URL')
 
+c2 = c + "\n/* TMDB artwork */\n.tmdb-poster{display:block;width:100%;height:190px;object-fit:cover;border-radius:9px;background:#182431}\n"
 backend.write_text(b2)
 frontend.write_text(f2)
+styles.write_text(c2)
 print("TMDB integration patched successfully.")
 print("Next: run npm build and Python compile checks before restarting.")

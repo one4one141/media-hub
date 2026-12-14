@@ -221,6 +221,109 @@ def clear_service(service: str, session=Depends(require_session)):
         db.execute("DELETE FROM service_settings WHERE service=?", (service,))
     return {"saved": True}
 
+
+
+# Live service data API
+async def _arr_get(client, service, path, params=None):
+    values = _read_service(service)
+    base = values.get("url", "").rstrip("/")
+    key = values.get("api_key", "")
+    if not base or not key:
+        raise HTTPException(424, f"{service.title()} is not configured")
+    try:
+        response = await client.get(base + path, params=params, headers={"X-Api-Key": key})
+        response.raise_for_status()
+        return response.json()
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502, f"{service.title()} returned HTTP {exc.response.status_code}")
+    except httpx.RequestError:
+        raise HTTPException(502, f"Could not reach {service.title()}")
+
+async def _qb_get(client, path, params=None):
+    values = _read_service("qbittorrent")
+    base = values.get("url", "").rstrip("/")
+    if not base or not values.get("username") or not values.get("password"):
+        raise HTTPException(424, "qBittorrent is not configured")
+    try:
+        login = await client.post(base + "/api/v2/auth/login",
+            data={"username": values["username"], "password": values["password"]})
+        if login.status_code != 200 or login.text.strip() != "Ok.":
+            raise HTTPException(502, "qBittorrent login failed")
+        response = await client.get(base + path, params=params, cookies=login.cookies)
+        response.raise_for_status()
+        return response.json() if response.content else {}
+    except HTTPException:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502, f"qBittorrent returned HTTP {exc.response.status_code}")
+    except httpx.RequestError:
+        raise HTTPException(502, "Could not reach qBittorrent")
+
+@app.get("/api/library/movies")
+async def live_movies(session=Depends(require_session)):
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True, trust_env=False) as client:
+        rows = await _arr_get(client, "radarr", "/api/v3/movie")
+    return [{"id": x.get("id"), "title": x.get("title", "Untitled"), "year": x.get("year"),
+             "status": "Downloaded" if x.get("hasFile") else ("Monitored" if x.get("monitored") else "Unmonitored"),
+             "overview": x.get("overview", ""), "poster": next((i.get("remoteUrl") for i in x.get("images", []) if i.get("coverType") == "poster"), None),
+             "hasFile": bool(x.get("hasFile")), "type": "Movie"} for x in rows]
+
+@app.get("/api/library/series")
+async def live_series(session=Depends(require_session)):
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True, trust_env=False) as client:
+        rows = await _arr_get(client, "sonarr", "/api/v3/series")
+    return [{"id": x.get("id"), "title": x.get("title", "Untitled"), "year": x.get("year"),
+             "status": x.get("status", "Unknown"), "overview": x.get("overview", ""),
+             "poster": next((i.get("remoteUrl") for i in x.get("images", []) if i.get("coverType") == "poster"), None),
+             "episodeFileCount": x.get("statistics", {}).get("episodeFileCount", 0),
+             "episodeCount": x.get("statistics", {}).get("episodeCount", 0), "type": "TV"} for x in rows]
+
+@app.get("/api/calendar")
+async def live_calendar(start: str, end: str, session=Depends(require_session)):
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True, trust_env=False) as client:
+        tv = await _arr_get(client, "sonarr", "/api/v3/calendar", {"start": start, "end": end, "includeSeries": "true"})
+        movies = await _arr_get(client, "radarr", "/api/v3/calendar", {"start": start, "end": end, "includeMovie": "true"})
+    items = []
+    for x in tv:
+        series = x.get("series", {})
+        items.append({"title": series.get("title", "TV episode"), "date": x.get("airDateUtc") or x.get("airDate"),
+                      "detail": f"S{x.get('seasonNumber', 0):02}E{x.get('episodeNumber', 0):02} · {x.get('title', '')}",
+                      "kind": "tv", "status": x.get("hasFile") and "Downloaded" or "Upcoming"})
+    for x in movies:
+        items.append({"title": x.get("title", "Movie"), "date": x.get("digitalRelease") or x.get("physicalRelease") or x.get("inCinemas"),
+                      "detail": "Movie release", "kind": "movie", "status": "Downloaded" if x.get("hasFile") else "Upcoming"})
+    return sorted(items, key=lambda x: x.get("date") or "")
+
+@app.get("/api/downloads")
+async def live_downloads(session=Depends(require_session)):
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True, trust_env=False) as client:
+        rows = await _qb_get(client, "/api/v2/torrents/info")
+        transfer = await _qb_get(client, "/api/v2/transfer/info")
+    return {"items": [{"hash": x.get("hash"), "name": x.get("name"), "progress": round(float(x.get("progress", 0))*100),
+                       "state": x.get("state"), "size": x.get("size", 0), "downloaded": x.get("downloaded", 0),
+                       "dlspeed": x.get("dlspeed", 0), "upspeed": x.get("upspeed", 0), "eta": x.get("eta")} for x in rows],
+            "download_speed": transfer.get("dl_info_speed", 0), "upload_speed": transfer.get("up_info_speed", 0)}
+
+@app.get("/api/dashboard/summary")
+async def dashboard_summary(session=Depends(require_session)):
+    results = {}
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True, trust_env=False) as client:
+        for service, path in (("radarr", "/api/v3/movie"), ("sonarr", "/api/v3/series")):
+            try:
+                results[service] = await _arr_get(client, service, path)
+            except HTTPException as exc:
+                results[service] = {"error": exc.detail}
+        try:
+            downloads = await _qb_get(client, "/api/v2/torrents/info")
+            transfer = await _qb_get(client, "/api/v2/transfer/info")
+            results["qbittorrent"] = {"count": len(downloads), "active": sum(1 for x in downloads if x.get("dlspeed", 0) or x.get("upspeed", 0)),
+                                      "speed": transfer.get("dl_info_speed", 0)}
+        except HTTPException as exc:
+            results["qbittorrent"] = {"error": exc.detail}
+    return {"movies": len(results["radarr"]) if isinstance(results.get("radarr"), list) else None,
+            "series": len(results["sonarr"]) if isinstance(results.get("sonarr"), list) else None,
+            "downloads": results["qbittorrent"], "errors": {k: v["error"] for k, v in results.items() if isinstance(v, dict) and "error" in v}}
+
 # Serve the compiled React app from the same origin as the API.
 DIST_DIR = Path(__file__).resolve().parent.parent / "dist"
 if DIST_DIR.exists():

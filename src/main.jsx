@@ -15,35 +15,18 @@ const navGroups = [
   { label: 'YOUR LIBRARY', items: [{ id: 'Discover', icon: Compass }, { id: 'Movies', icon: Film }, { id: 'TV Shows', icon: Tv }] },
   { label: 'MANAGE', items: [{ id: 'Requests', icon: Clapperboard }, { id: 'Downloads', icon: CloudDownload }] },
 ]
-const movies = [
-  { title: 'Dune: Part Two', year: 2024, genre: 'Sci-Fi · Adventure', rating: '8.5', status: 'Downloaded', color: 'sand', type: 'Movie' },
-  { title: 'The Batman', year: 2022, genre: 'Action · Crime', rating: '7.8', status: 'Downloaded', color: 'red', type: 'Movie' },
-  { title: 'Interstellar', year: 2014, genre: 'Sci-Fi · Drama', rating: '8.7', status: 'Downloaded', color: 'blue', type: 'Movie' },
-  { title: 'Oppenheimer', year: 2023, genre: 'Drama · History', rating: '8.3', status: 'Wanted', color: 'orange', type: 'Movie' },
-  { title: 'Blade Runner 2049', year: 2017, genre: 'Sci-Fi · Thriller', rating: '8.0', status: 'Downloaded', color: 'purple', type: 'Movie' },
-  { title: 'The Creator', year: 2023, genre: 'Sci-Fi · Action', rating: '6.7', status: 'Missing', color: 'green', type: 'Movie' },
-]
-const shows = [
-  { title: 'The Last of Us', year: 2023, genre: 'Drama · Sci-Fi', rating: '8.7', status: 'Continuing', color: 'green', type: 'TV' },
-  { title: 'Severance', year: 2022, genre: 'Mystery · Sci-Fi', rating: '8.7', status: 'Continuing', color: 'blue', type: 'TV' },
-  { title: 'Stranger Things', year: 2016, genre: 'Sci-Fi · Drama', rating: '8.7', status: 'Continuing', color: 'red', type: 'TV' },
-  { title: 'Fallout', year: 2024, genre: 'Action · Sci-Fi', rating: '8.3', status: 'Continuing', color: 'orange', type: 'TV' },
-]
-const releases = [
-  { day: 'MON', date: '15', title: 'The Last of Us', detail: 'S02E06 · TV', time: '21:00', kind: 'tv', color: 'green' },
-  { day: 'TUE', date: '16', title: 'The Batman', detail: 'Movie · 4K', time: 'All day', kind: 'movie', color: 'red' },
-  { day: 'WED', date: '17', title: 'Severance', detail: 'S02E10 · TV', time: '20:00', kind: 'tv', color: 'blue' },
-  { day: 'FRI', date: '19', title: 'Dune: Messiah', detail: 'Movie · Digital', time: 'All day', kind: 'movie', color: 'sand' },
-]
-const downloads = [
-  { name: 'Planet Earth III', meta: 'S01 · Episode 04 · 1080p WEB-DL', progress: 78, speed: '18.4 MB/s', size: '2.1 / 2.7 GB', state: 'Downloading' },
-  { name: 'The Penguin', meta: 'S01E08 · 2160p UHD BluRay', progress: 42, speed: '9.2 MB/s', size: '16.8 / 39.5 GB', state: 'Downloading' },
-  { name: 'Civil War (2024)', meta: '2160p WEB-DL · HDR', progress: 100, speed: 'Complete', size: '18.2 GB', state: 'Completed' },
-]
 const calendarDays = Array.from({ length: 35 }, (_, i) => i - 2)
+
+function formatBytes(bytes=0) { const n=Number(bytes)||0; if(n<1024) return n+' B'; const units=['KB','MB','GB','TB']; let v=n/1024, i=0; while(v>=1024&&i<units.length-1){v/=1024;i++} return v.toFixed(1)+' '+units[i] }
 
 function App() {
   const [page, setPage] = useState('Dashboard')
+  const [movies, setMovies] = useState([])
+  const [shows, setShows] = useState([])
+  const [releases, setReleases] = useState([])
+  const [downloads, setDownloads] = useState([])
+  const [liveSummary, setLiveSummary] = useState({movies:null,series:null,downloads:null,errors:{}})
+  const [liveErrors, setLiveErrors] = useState({})
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [month, setMonth] = useState('December 2026')
@@ -76,6 +59,45 @@ function App() {
     fetch('/api/settings/services').then(r => { if (!r.ok) throw new Error(); return r.json() })
       .then(setServiceConfigs).catch(() => notify('Could not load saved service settings'))
   }, [authState, settingsTab])
+  useEffect(() => {
+    if (authState !== 'authenticated') return
+    const headers = {}
+    const load = async (path) => {
+      const response = await fetch(path, {headers})
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Service request failed')
+      return data
+    }
+    const run = async () => {
+      const errors = {}
+      const [movieResult, showResult, downloadResult, summaryResult] = await Promise.allSettled([
+        load('/api/library/movies'), load('/api/library/series'), load('/api/downloads'), load('/api/dashboard/summary')
+      ])
+      if (movieResult.status === 'fulfilled') setMovies(movieResult.value.map(x => ({...x, genre:'', rating:'—', color:'sand', type:'Movie'})))
+      else { setMovies([]); errors.radarr = movieResult.reason.message }
+      if (showResult.status === 'fulfilled') setShows(showResult.value.map(x => ({...x, genre:'', rating:'—', color:'green', type:'TV'})))
+      else { setShows([]); errors.sonarr = showResult.reason.message }
+      if (downloadResult.status === 'fulfilled') setDownloads(downloadResult.value.items.map(x => ({
+        name:x.name, meta:x.state, progress:x.progress, speed: x.dlspeed ? (x.dlspeed/1048576).toFixed(1)+' MB/s' : x.state,
+        size: formatBytes(x.downloaded)+' / '+formatBytes(x.size), state: x.progress >= 100 ? 'Completed' : 'Downloading', hash:x.hash
+      })))
+      else { setDownloads([]); errors.qbittorrent = downloadResult.reason.message }
+      if (summaryResult.status === 'fulfilled') setLiveSummary(summaryResult.value)
+      setLiveErrors(errors)
+    }
+    run()
+  }, [authState])
+  useEffect(() => {
+    if (authState !== 'authenticated') return
+    const startDate = new Date(); startDate.setDate(1)
+    const endDate = new Date(startDate.getFullYear(), startDate.getMonth()+1, 0)
+    const iso = d => d.toISOString().slice(0,10)
+    fetch('/api/calendar?start='+iso(startDate)+'&end='+iso(endDate)).then(async r => {
+      const data = await r.json()
+      if (!r.ok) throw new Error(data.detail || 'Calendar unavailable')
+      setReleases(data.map(x => { const d = new Date(x.date); return {...x, day:d.toLocaleDateString('en-GB',{weekday:'short'}).toUpperCase(), date:String(d.getDate()).padStart(2,'0'), time:x.kind==='tv'?d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}):'All day', color:x.kind==='tv'?'green':'sand'} }))
+    }).catch(() => setReleases([]))
+  }, [authState])
   const signIn = async (event) => {
     event.preventDefault(); setLoginError('')
     try {
@@ -144,12 +166,12 @@ function App() {
 
   const Library = ({ tv = false }) => {
     const items = tv ? shows : movies
-    return <><Header title={tv ? 'TV Shows' : 'Movies'} subtitle={tv ? 'All your series, seasons and episodes.' : 'Your movie collection, organised.'} action={<Button icon={Plus} variant="primary" onClick={() => go('Discover')}>Add {tv ? 'show' : 'movie'}</Button>}/><div className="toolbar"><div className="searchbox"><Search size={16}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={'Search ' + (tv ? 'TV shows' : 'movies') + '...'}/></div><button className={'filter-chip ' + (filter === 'All' ? 'selected' : '')} onClick={()=>setFilter('All')}>All</button><button className={'filter-chip ' + (filter === (tv ? 'TV' : 'Movie') ? 'selected' : '')} onClick={()=>setFilter(tv ? 'TV' : 'Movie')}>{tv ? 'TV Shows' : 'Movies'}</button><button className="filter-chip" onClick={()=>notify('More library filters will be available with the live services')}><SlidersHorizontal size={14}/> Filters</button></div><div className="media-grid library-grid">{(search ? filteredMedia.filter(x=>x.type===(tv?'TV':'Movie')) : items).map(item=><MediaCard key={item.title} item={item}/>)}{(search ? filteredMedia.filter(x=>x.type===(tv?'TV':'Movie')) : items).length===0 && <div className="empty-state">No titles match your search.</div>}</div></>
+    return <><Header title={tv ? 'TV Shows' : 'Movies'} subtitle={tv ? 'All your series, seasons and episodes.' : 'Your movie collection, organised.'} action={<Button icon={Plus} variant="primary" onClick={() => go('Discover')}>Add {tv ? 'show' : 'movie'}</Button>}/><div className="toolbar"><div className="searchbox"><Search size={16}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={'Search ' + (tv ? 'TV shows' : 'movies') + '...'}/></div><button className={'filter-chip ' + (filter === 'All' ? 'selected' : '')} onClick={()=>setFilter('All')}>All</button><button className={'filter-chip ' + (filter === (tv ? 'TV' : 'Movie') ? 'selected' : '')} onClick={()=>setFilter(tv ? 'TV' : 'Movie')}>{tv ? 'TV Shows' : 'Movies'}</button><button className="filter-chip" onClick={()=>notify('More library filters will be available with the live services')}><SlidersHorizontal size={14}/> Filters</button></div>{liveErrors[tv?'sonarr':'radarr'] && <div className="info-note">{liveErrors[tv?'sonarr':'radarr']}</div>}<div className="media-grid library-grid">{(search ? filteredMedia.filter(x=>x.type===(tv?'TV':'Movie')) : items).map(item=><MediaCard key={item.title} item={item}/>)}{(search ? filteredMedia.filter(x=>x.type===(tv?'TV':'Movie')) : items).length===0 && <div className="empty-state">No titles match your search.</div>}</div></>
   }
 
   const Calendar = () => <><Header title="Release calendar" subtitle="Never miss a premiere, episode or movie release." action={<div className="segmented"><button className={calendarMode==='Month'?'active':''} onClick={()=>setCalendarMode('Month')}>Month</button><button className={calendarMode==='Week'?'active':''} onClick={()=>setCalendarMode('Week')}>Week</button><button className={calendarMode==='List'?'active':''} onClick={()=>setCalendarMode('List')}>List</button></div>}/><div className="calendar-toolbar"><div className="month-control"><button onClick={()=>setMonth('November 2026')}><ChevronLeft size={18}/></button><strong>{month}</strong><button onClick={()=>setMonth('January 2027')}><ChevronRight size={18}/></button></div><Button onClick={()=>setMonth('December 2026')}>Today</Button><div className="calendar-legend"><span><i className="dot dot-tv"/> TV</span><span><i className="dot dot-movie"/> Movies</span></div></div>{calendarMode==='List' ? <div className="upcoming-list">{releases.map(r=><div className="upcoming-row" key={r.title}><div className="upcoming-day"><b>{r.date}</b><span>{r.day}</span></div><div className={'release-icon '+r.color}>{r.kind==='tv'?<Tv/>:<Film/>}</div><div className="release-copy"><strong>{r.title}</strong><span>{r.detail}</span></div><span className="release-time">{r.time}</span></div>)}</div> : <div className="calendar-grid"><div className="calendar-weekdays">{['MON','TUE','WED','THU','FRI','SAT','SUN'].map(d=><span key={d}>{d}</span>)}</div>{calendarDays.map((d,i)=><div className={'calendar-cell '+(d<1||d>31?'muted':'')+(d===14?' today':'')} key={i}><span className="cell-date">{d<1?30+d:d>31?d-31:d}</span>{d===15&&<div className="calendar-event tv-event">The Last of Us</div>}{d===16&&<div className="calendar-event movie-event">The Batman</div>}{d===17&&<div className="calendar-event tv-event">Severance</div>}{d===19&&<div className="calendar-event movie-event">Dune: Messiah</div>}</div>)}</div>}</>
 
-  const Downloads = () => <><Header title="Downloads" subtitle="Monitor and manage everything moving through your download queue." action={<Button icon={Plus} variant="primary" onClick={()=>setShowAdd(true)}>Add download</Button>}/><div className="download-summary"><div><span>DOWNLOAD SPEED</span><strong>27.6 <small>MB/s</small></strong></div><div><span>ACTIVE</span><strong>2</strong></div><div><span>QUEUED</span><strong>4</strong></div><div><span>COMPLETED TODAY</span><strong>6</strong></div></div><div className="section-title"><div><h2>Transfer queue</h2><p>2 active · 1 completed</p></div><button className="text-link" onClick={()=>notify('Queue refreshed (demo)')}><Activity size={14}/> Refresh</button></div><div className="download-list">{downloads.map(d=><div className="download-row" key={d.name}><div className="download-file"><div className="file-icon"><Film size={19}/></div><div><strong>{d.name}</strong><span>{d.meta}</span></div></div><div className="download-progress"><div className="progress-track"><i style={{width:d.progress+'%'}}/></div><div className="progress-meta"><span>{d.progress}% · {d.size}</span><span>{d.speed}</span></div></div><Status>{d.state}</Status><button className="icon-button" onClick={()=>notify(d.state==='Completed'?'Download details opened':'Download controls will connect to qBittorrent')}><MoreHorizontal size={19}/></button></div>)}</div><div className="info-note"><ShieldCheck size={17}/><span>Downloads will be managed through your own qBittorrent instance. Connect it in Settings to enable live controls.</span></div>{showAdd&&<div className="modal-backdrop" onClick={()=>setShowAdd(false)}><div className="modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setShowAdd(false)}><X/></button><div className="modal-icon"><ArrowDownToLine/></div><h2>Add a download</h2><p>Paste a magnet link or torrent URL to send it to your downloader.</p><input className="modal-input" placeholder="magnet:?xt=urn:btih:..."/><Button variant="primary" onClick={()=>{setShowAdd(false);notify('Connect qBittorrent in Settings to add downloads')}}>Add to queue</Button></div></div>}</>
+  const Downloads = () => <><Header title="Downloads" subtitle="Monitor and manage everything moving through your download queue." action={<Button icon={Plus} variant="primary" onClick={()=>setShowAdd(true)}>Add download</Button>}/><div className="download-summary"><div><span>ACTIVE DOWNLOADS</span><strong>{downloads.filter(d=>d.state==='Downloading').length}</strong></div><div><span>COMPLETED</span><strong>{downloads.filter(d=>d.state==='Completed').length}</strong></div><div><span>DOWNLOAD SPEED</span><strong>{liveSummary.downloads?.speed != null ? (liveSummary.downloads.speed/1048576).toFixed(1)+' MB/s' : '—'}</strong></div><div><span>QUEUE TOTAL</span><strong>{downloads.length}</strong></div></div><div className="section-title"><div><h2>Transfer queue</h2><p>2 active · 1 completed</p></div><button className="text-link" onClick={()=>notify('Queue refreshed (demo)')}><Activity size={14}/> Refresh</button></div><div className="download-list">{downloads.map(d=><div className="download-row" key={d.name}><div className="download-file"><div className="file-icon"><Film size={19}/></div><div><strong>{d.name}</strong><span>{d.meta}</span></div></div><div className="download-progress"><div className="progress-track"><i style={{width:d.progress+'%'}}/></div><div className="progress-meta"><span>{d.progress}% · {d.size}</span><span>{d.speed}</span></div></div><Status>{d.state}</Status><button className="icon-button" onClick={()=>notify(d.state==='Completed'?'Download details opened':'Download controls will connect to qBittorrent')}><MoreHorizontal size={19}/></button></div>)}</div><div className="info-note"><ShieldCheck size={17}/><span>Downloads will be managed through your own qBittorrent instance. Connect it in Settings to enable live controls.</span></div>{showAdd&&<div className="modal-backdrop" onClick={()=>setShowAdd(false)}><div className="modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setShowAdd(false)}><X/></button><div className="modal-icon"><ArrowDownToLine/></div><h2>Add a download</h2><p>Paste a magnet link or torrent URL to send it to your downloader.</p><input className="modal-input" placeholder="magnet:?xt=urn:btih:..."/><Button variant="primary" onClick={()=>{setShowAdd(false);notify('Connect qBittorrent in Settings to add downloads')}}>Add to queue</Button></div></div>}</>
 
   const Requests = () => <><Header title="Requests" subtitle="Keep track of the movies and shows you want to watch." action={<Button icon={Plus} variant="primary" onClick={()=>go('Discover')}>New request</Button>}/><div className="request-banner"><div className="request-symbol"><Clapperboard size={27}/></div><div><h2>Your next favourite, one request away.</h2><p>Search for a movie or show and add it to your request list.</p></div><Button variant="light" onClick={()=>go('Discover')}>Explore titles <ArrowRight size={15}/></Button></div><div className="empty-state large"><div className="empty-icon"><FolderOpen size={27}/></div><h3>Requests will appear here</h3><p>Connect Seerr in Settings to sync your requests and approval status.</p></div></>
 
@@ -165,7 +187,7 @@ function App() {
 
   const pages = { Dashboard: <Dashboard/>, Calendar: <Calendar/>, Activity: <ActivityPage/>, Discover: <Discover/>, Movies: <Library/>, 'TV Shows': <Library tv/>, Requests: <Requests/>, Downloads: <Downloads/>, Settings: <SettingsPage/> }
 
-  return <div className="app-shell"><aside className={'sidebar '+(mobileNav?'mobile-open':'')}><div className="brand"><div className="brand-mark"><Clapperboard size={20}/></div><span>media<span className="brand-accent">hub</span></span><button className="close-nav" onClick={()=>setMobileNav(false)}><X size={19}/></button></div><div className="profile-card"><div className="profile-avatar">M</div><div><strong>My Media</strong><span>Personal library</span></div><ChevronDown size={15}/></div><nav>{navGroups.map(group=><div className="nav-group" key={group.label}><div className="nav-label">{group.label}</div>{group.items.map(item=><button key={item.id} className={'nav-item '+(page===item.id?'active':'')} onClick={()=>go(item.id)}><item.icon size={18}/><span>{item.id}</span>{item.id==='Downloads'&&<i className="nav-count">2</i>}</button>)}</div>)}</nav><div className="sidebar-bottom"><div className="connection-mini"><div className="connection-mini-top"><span className="pulse-dot"/> SERVICES</div><strong>Not connected yet</strong><span>Connect your apps to get started.</span><button onClick={()=>go('Settings')}>Set up services <ArrowRight size={13}/></button></div><button className={'nav-item '+(page==='Settings'?'active':'')} onClick={()=>go('Settings')}><Settings size={18}/><span>Settings</span></button><div className="sidebar-footer"><span>MEDIAHUB v1.0</span><span>MADE FOR YOUR MEDIA</span></div></div></aside><main className="main-area"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileNav(true)}><Menu/></button><div className="breadcrumb"><span>Workspace</span><ChevronRight size={14}/><strong>{page}</strong></div><div className="topbar-right"><div className="system-status"><span className="pulse-dot"/> Demo mode</div><button className="icon-button" onClick={()=>notify('You’re all caught up')}><Bell size={18}/></button><button className="top-avatar top-avatar-button" title="Sign out" onClick={signOut}>M</button></div></header><div className="page-content">{pages[page]}</div><footer className="main-footer"><span>MEDIAHUB <b>·</b> YOUR MEDIA, ONE PLACE</span><span>DEMO MODE <i/></span></footer></main>{serviceModalUI}{toast&&<div className="toast"><Check size={16}/>{toast}</div>}</div>
+  return <div className="app-shell"><aside className={'sidebar '+(mobileNav?'mobile-open':'')}><div className="brand"><div className="brand-mark"><Clapperboard size={20}/></div><span>media<span className="brand-accent">hub</span></span><button className="close-nav" onClick={()=>setMobileNav(false)}><X size={19}/></button></div><div className="profile-card"><div className="profile-avatar">M</div><div><strong>My Media</strong><span>Personal library</span></div><ChevronDown size={15}/></div><nav>{navGroups.map(group=><div className="nav-group" key={group.label}><div className="nav-label">{group.label}</div>{group.items.map(item=><button key={item.id} className={'nav-item '+(page===item.id?'active':'')} onClick={()=>go(item.id)}><item.icon size={18}/><span>{item.id}</span>{item.id==='Downloads'&&<i className="nav-count">2</i>}</button>)}</div>)}</nav><div className="sidebar-bottom"><div className="connection-mini"><div className="connection-mini-top"><span className="pulse-dot"/> SERVICES</div><strong>{Object.keys(serviceConfigs).filter(k=>serviceConfigs[k]?.configured).length} services configured</strong><span>Live data loads from your services.</span><button onClick={()=>go('Settings')}>Set up services <ArrowRight size={13}/></button></div><button className={'nav-item '+(page==='Settings'?'active':'')} onClick={()=>go('Settings')}><Settings size={18}/><span>Settings</span></button><div className="sidebar-footer"><span>MEDIAHUB v1.0</span><span>MADE FOR YOUR MEDIA</span></div></div></aside><main className="main-area"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileNav(true)}><Menu/></button><div className="breadcrumb"><span>Workspace</span><ChevronRight size={14}/><strong>{page}</strong></div><div className="topbar-right"><div className="system-status"><span className="pulse-dot"/> Demo mode</div><button className="icon-button" onClick={()=>notify('You’re all caught up')}><Bell size={18}/></button><button className="top-avatar top-avatar-button" title="Sign out" onClick={signOut}>M</button></div></header><div className="page-content">{pages[page]}</div><footer className="main-footer"><span>MEDIAHUB <b>·</b> YOUR MEDIA, ONE PLACE</span><span>LIVE DATA <i/></span></footer></main>{serviceModalUI}{toast&&<div className="toast"><Check size={16}/>{toast}</div>}</div>
 }
 
 createRoot(document.getElementById('root')).render(<App/>)

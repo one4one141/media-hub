@@ -162,11 +162,17 @@ def save_service(service: str, body: ServiceBody, session=Depends(require_sessio
 
 
 @app.post("/api/settings/services/{service}/test")
-async def test_service(service: str, session=Depends(require_session)):
+async def test_service(service: str, body: ServiceBody, session=Depends(require_session)):
     service = service.lower()
     if service not in SERVICE_NAMES:
         raise HTTPException(404, "Unknown service")
     values = _read_service(service)
+    values["url"] = body.url.strip().rstrip("/") or values.get("url", "")
+    values["username"] = body.username.strip() or values.get("username", "")
+    for key in SECRET_FIELDS:
+        incoming = getattr(body, key)
+        if incoming:
+            values[key] = incoming
     base = values.get("url", "").rstrip("/")
     if not base:
         raise HTTPException(400, "Save a server URL first")
@@ -189,7 +195,9 @@ async def test_service(service: str, session=Depends(require_session)):
                     raise HTTPException(502, "qBittorrent rejected the login details")
                 response = await client.get(base + "/api/v2/app/version")
             elif service == "plex":
-                response = await client.get(base + "/identity", params={"X-Plex-Token": values.get("token", "")})
+                if not values.get("token"):
+                    raise HTTPException(400, "Save the Plex token first")
+                response = await client.get(base + "/identity", params={"X-Plex-Token": values["token"]})
             else:
                 if not values.get("api_key"):
                     raise HTTPException(400, "Save the Jellyfin API key first")

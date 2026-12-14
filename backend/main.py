@@ -104,7 +104,7 @@ def login(body: LoginBody, request: Request, response: Response):
 
 @app.get("/api/auth/me")
 def me(session=Depends(require_session)):
-    return {"authenticated": True}
+    return {"authenticated": True, "csrf_token": session["csrf"]}
 
 @app.post("/api/auth/logout")
 def logout(request: Request, response: Response, session=Depends(require_session)):

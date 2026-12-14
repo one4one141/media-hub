@@ -93,7 +93,7 @@ function App() {
   const testService = async () => {
     setServiceTesting(true)
     try {
-      const response = await fetch('/api/settings/services/' + serviceEditor.toLowerCase() + '/test',{method:'POST',headers:{'X-CSRF-Token':csrfToken}})
+      const response = await fetch('/api/settings/services/' + serviceEditor.toLowerCase() + '/test',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify(serviceForm)})
       const data = await response.json()
       if (!response.ok) throw new Error(data.detail || 'Connection test failed')
       notify(data.message || 'Connection successful')

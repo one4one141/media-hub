@@ -62,6 +62,7 @@ function App() {
   const [serviceEditor, setServiceEditor] = useState('')
   const [serviceForm, setServiceForm] = useState({url:'',api_key:'',username:'',password:'',token:''})
   const [serviceSaving, setServiceSaving] = useState(false)
+  const [serviceTesting, setServiceTesting] = useState(false)
   useEffect(() => {
     fetch('/api/auth/status').then(r => r.json()).then(async status => {
       if (!status.password_configured) { setAuthState('setup'); return }
@@ -88,6 +89,15 @@ function App() {
     const saved = serviceConfigs[name.toLowerCase()] || {}
     setServiceForm({url:saved.url || '',api_key:'',username:saved.username || '',password:'',token:''})
     setServiceEditor(name)
+  }
+  const testService = async () => {
+    setServiceTesting(true)
+    try {
+      const response = await fetch('/api/settings/services/' + serviceEditor.toLowerCase() + '/test',{method:'POST',headers:{'X-CSRF-Token':csrfToken}})
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Connection test failed')
+      notify(data.message || 'Connection successful')
+    } catch(error) { notify(error.message) } finally { setServiceTesting(false) }
   }
   const saveService = async (event) => {
     event.preventDefault(); setServiceSaving(true)
@@ -151,7 +161,7 @@ function App() {
 
   if (authState !== 'authenticated') return <div className="auth-screen"><div className="auth-card"><div className="brand-mark"><Clapperboard size={22}/></div><div className="eyebrow">YOUR MEDIA, ONE PLACE</div><h1>{authState==='setup'?'Finish first-run setup':'Welcome to MediaHub'}</h1><p>Sign in to manage your personal media hub.</p>{authState==='checking'?<p>Checking MediaHub…</p>:authState==='offline'?<p className="auth-error">MediaHub backend is not reachable. Open this page from Ubuntu once the server is running.</p>:authState==='setup'?<div className="auth-help">On Ubuntu, run <code>python -m backend.setup_admin</code> from the MediaHub project folder, then refresh.</div>:<form onSubmit={signIn}><label>MediaHub password</label><input type="password" autoComplete="current-password" value={loginPassword} onChange={e=>setLoginPassword(e.target.value)} placeholder="Enter your password" required/><button className="btn primary" type="submit">Sign in <ArrowRight size={15}/></button>{loginError&&<p className="auth-error">{loginError}</p>}</form>}</div></div>;
 
-  const serviceModalUI = serviceEditor && <div className="modal-backdrop" onClick={()=>setServiceEditor('')}><form className="modal service-modal" onSubmit={saveService} onClick={e=>e.stopPropagation()}><button type="button" className="modal-close" onClick={()=>setServiceEditor('')}><X/></button><div className="modal-icon"><Settings/></div><h2>{serviceEditor} settings</h2><p>Enter the local address and credentials. Leave a saved secret blank to keep the existing value.</p><label>Server URL</label><input className="modal-input" type="url" placeholder="http://192.168.0.x:port" value={serviceForm.url} onChange={e=>setServiceForm(v=>({...v,url:e.target.value}))}/>{serviceEditor==='qBittorrent'?<><label>Username</label><input className="modal-input" value={serviceForm.username} onChange={e=>setServiceForm(v=>({...v,username:e.target.value}))} placeholder="qBittorrent username"/><label>Password</label><input className="modal-input" type="password" value={serviceForm.password} onChange={e=>setServiceForm(v=>({...v,password:e.target.value}))} placeholder="Blank keeps saved password"/></>:<><label>{serviceEditor==='Plex'?'Token':'API key'}</label><input className="modal-input" type="password" value={serviceEditor==='Plex'?serviceForm.token:serviceForm.api_key} onChange={e=>setServiceForm(v=>({...v,[serviceEditor==='Plex'?'token':'api_key']:e.target.value}))} placeholder="Blank keeps saved credential"/></>}<div className="service-form-actions"><button type="button" className="btn" onClick={()=>setServiceEditor('')}>Cancel</button><button className="btn primary" type="submit" disabled={serviceSaving}>{serviceSaving?'Saving…':'Save settings'}</button></div></form></div>;
+  const serviceModalUI = serviceEditor && <div className="modal-backdrop" onClick={()=>setServiceEditor('')}><form className="modal service-modal" onSubmit={saveService} onClick={e=>e.stopPropagation()}><button type="button" className="modal-close" onClick={()=>setServiceEditor('')}><X/></button><div className="modal-icon"><Settings/></div><h2>{serviceEditor} settings</h2><p>Enter the local address and credentials. Leave a saved secret blank to keep the existing value.</p><label>Server URL</label><input className="modal-input" type="url" placeholder="http://192.168.0.x:port" value={serviceForm.url} onChange={e=>setServiceForm(v=>({...v,url:e.target.value}))}/>{serviceEditor==='qBittorrent'?<><label>Username</label><input className="modal-input" value={serviceForm.username} onChange={e=>setServiceForm(v=>({...v,username:e.target.value}))} placeholder="qBittorrent username"/><label>Password</label><input className="modal-input" type="password" value={serviceForm.password} onChange={e=>setServiceForm(v=>({...v,password:e.target.value}))} placeholder="Blank keeps saved password"/></>:<><label>{serviceEditor==='Plex'?'Token':'API key'}</label><input className="modal-input" type="password" value={serviceEditor==='Plex'?serviceForm.token:serviceForm.api_key} onChange={e=>setServiceForm(v=>({...v,[serviceEditor==='Plex'?'token':'api_key']:e.target.value}))} placeholder="Blank keeps saved credential"/></>}<div className="service-form-actions"><button type="button" className="btn" onClick={testService} disabled={serviceTesting}>{serviceTesting?'Testing…':'Test connection'}</button><button type="button" className="btn" onClick={()=>setServiceEditor('')}>Cancel</button><button className="btn primary" type="submit" disabled={serviceSaving}>{serviceSaving?'Saving…':'Save settings'}</button></div></form></div>;
 
   const pages = { Dashboard: <Dashboard/>, Calendar: <Calendar/>, Activity: <ActivityPage/>, Discover: <Discover/>, Movies: <Library/>, 'TV Shows': <Library tv/>, Requests: <Requests/>, Downloads: <Downloads/>, Settings: <SettingsPage/> }
 

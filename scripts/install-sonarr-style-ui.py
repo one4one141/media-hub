@@ -6,7 +6,7 @@ def once(old,new,label):
  n=s.count(old)
  if n!=1: raise SystemExit(f"Expected one match for {label}, found {n}")
  s=s.replace(old,new)
-once("  const [month, setMonth] = useState('December 2026')\\n  const [calendarMode, setCalendarMode] = useState('Month')", "  const [calendarStart, setCalendarStart] = useState(() => { const d=new Date(); d.setHours(0,0,0,0); return d })\\n  const [selectedTitle, setSelectedTitle] = useState(null)\\n  const [titleDetails, setTitleDetails] = useState(null)\\n  const [titleLoading, setTitleLoading] = useState(false)", "calendar and title state")
+once("  const [month, setMonth] = useState('December 2026')\n  const [calendarMode, setCalendarMode] = useState('Month')", "  const [calendarStart, setCalendarStart] = useState(() => { const d=new Date(); d.setHours(0,0,0,0); return d })\\n  const [selectedTitle, setSelectedTitle] = useState(null)\\n  const [titleDetails, setTitleDetails] = useState(null)\\n  const [titleLoading, setTitleLoading] = useState(false)", "calendar and title state")
 old="""    const startDate = new Date(); startDate.setDate(1)
     const endDate = new Date(startDate.getFullYear(), startDate.getMonth()+1, 0)
     const iso = d => d.toISOString().slice(0,10)

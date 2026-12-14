@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request, Response, Depends
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
 from pydantic import BaseModel, Field
 
 from .config import DATA_DIR, DATABASE_PATH, SESSION_DAYS, COOKIE_SECURE
@@ -158,6 +159,50 @@ def save_service(service: str, body: ServiceBody, session=Depends(require_sessio
                       ON CONFLICT(service) DO UPDATE SET encrypted_json=excluded.encrypted_json,
                       updated_at=CURRENT_TIMESTAMP""", (service, encrypted))
     return _public_service(service)
+
+
+@app.post("/api/settings/services/{service}/test")
+async def test_service(service: str, session=Depends(require_session)):
+    service = service.lower()
+    if service not in SERVICE_NAMES:
+        raise HTTPException(404, "Unknown service")
+    values = _read_service(service)
+    base = values.get("url", "").rstrip("/")
+    if not base:
+        raise HTTPException(400, "Save a server URL first")
+    timeout = httpx.Timeout(8.0, connect=4.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, trust_env=False) as client:
+            if service in {"sonarr", "radarr"}:
+                if not values.get("api_key"):
+                    raise HTTPException(400, "Save the API key first")
+                response = await client.get(base + "/api/v3/system/status", headers={"X-Api-Key": values["api_key"]})
+            elif service == "seerr":
+                if not values.get("api_key"):
+                    raise HTTPException(400, "Save the API key first")
+                response = await client.get(base + "/api/v1/status", headers={"X-Api-Key": values["api_key"]})
+            elif service == "qbittorrent":
+                if not values.get("username") or not values.get("password"):
+                    raise HTTPException(400, "Save the qBittorrent username and password first")
+                login = await client.post(base + "/api/v2/auth/login", data={"username": values["username"], "password": values["password"]})
+                if login.status_code != 200 or login.text.strip() != "Ok.":
+                    raise HTTPException(502, "qBittorrent rejected the login details")
+                response = await client.get(base + "/api/v2/app/version")
+            elif service == "plex":
+                response = await client.get(base + "/identity", params={"X-Plex-Token": values.get("token", "")})
+            else:
+                if not values.get("api_key"):
+                    raise HTTPException(400, "Save the Jellyfin API key first")
+                response = await client.get(base + "/System/Info", params={"api_key": values["api_key"]})
+            if response.status_code < 200 or response.status_code >= 300:
+                raise HTTPException(502, f"{service.title()} returned HTTP {response.status_code}")
+            return {"connected": True, "message": "Connection successful"}
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        raise HTTPException(504, "Connection timed out. Check the address and that the service is running.")
+    except httpx.HTTPError:
+        raise HTTPException(502, "Could not reach the service. Check its address and network access.")
 
 @app.delete("/api/settings/services/{service}")
 def clear_service(service: str, session=Depends(require_session)):

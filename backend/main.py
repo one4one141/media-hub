@@ -1,0 +1,183 @@
+import json
+import re
+import secrets
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Request, Response, Depends
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import DATA_DIR, DATABASE_PATH, SESSION_DAYS, COOKIE_SECURE
+from .database import connect, initialise
+from .security import verify_password, new_session_token, token_hash, encrypt_value, decrypt_value
+
+app = FastAPI(title="MediaHub API", docs_url=None, redoc_url=None)
+SESSION_COOKIE = "mediahub_session"
+CSRF_COOKIE = "mediahub_csrf"
+LOGIN_ATTEMPTS = {}
+
+class LoginBody(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+class ServiceBody(BaseModel):
+    url: str = Field(default="", max_length=500)
+    api_key: str = Field(default="", max_length=1000)
+    username: str = Field(default="", max_length=200)
+    password: str = Field(default="", max_length=1000)
+    token: str = Field(default="", max_length=1000)
+
+SERVICE_NAMES = {"sonarr", "radarr", "qbittorrent", "seerr", "plex", "jellyfin"}
+SECRET_FIELDS = {"api_key", "password", "token"}
+
+@app.on_event("startup")
+def startup():
+    initialise()
+
+def _session(request: Request):
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return None
+    with connect() as db:
+        row = db.execute("SELECT csrf_token, expires_at FROM sessions WHERE token_hash=?", (token_hash(token),)).fetchone()
+    if not row:
+        return None
+    try:
+        expiry = datetime.fromisoformat(row["expires_at"])
+    except ValueError:
+        return None
+    if expiry <= datetime.now(timezone.utc):
+        with connect() as db:
+            db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(token),))
+        return None
+    return {"csrf": row["csrf_token"]}
+
+def require_session(request: Request):
+    session = _session(request)
+    if not session:
+        raise HTTPException(401, "Please sign in")
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        supplied = request.headers.get("X-CSRF-Token", "")
+        if not supplied or not secrets.compare_digest(supplied, session["csrf"]):
+            raise HTTPException(403, "CSRF validation failed")
+    return session
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "database": DATABASE_PATH.exists()}
+
+@app.get("/api/auth/status")
+def auth_status():
+    with connect() as db:
+        configured = db.execute("SELECT 1 FROM app_user WHERE id=1").fetchone() is not None
+    return {"password_configured": configured}
+
+@app.post("/api/auth/login")
+def login(body: LoginBody, request: Request, response: Response):
+    ip = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc)
+    recent = [t for t in LOGIN_ATTEMPTS.get(ip, []) if now - t < timedelta(minutes=10)]
+    if len(recent) >= 8:
+        raise HTTPException(429, "Too many sign-in attempts. Try again in 10 minutes.")
+    with connect() as db:
+        row = db.execute("SELECT password_hash FROM app_user WHERE id=1").fetchone()
+    if not row:
+        raise HTTPException(503, "First-run setup is required on the Ubuntu server.")
+    if not verify_password(body.password, row["password_hash"]):
+        recent.append(now)
+        LOGIN_ATTEMPTS[ip] = recent
+        raise HTTPException(401, "Incorrect password")
+    LOGIN_ATTEMPTS.pop(ip, None)
+    token = new_session_token()
+    csrf = secrets.token_urlsafe(32)
+    expiry = now + timedelta(days=SESSION_DAYS)
+    with connect() as db:
+        db.execute("INSERT INTO sessions (token_hash, csrf_token, expires_at) VALUES (?, ?, ?)",
+                   (token_hash(token), csrf, expiry.isoformat()))
+    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_DAYS*86400, httponly=True,
+                        secure=COOKIE_SECURE, samesite="strict", path="/")
+    response.set_cookie(CSRF_COOKIE, csrf, max_age=SESSION_DAYS*86400, httponly=False,
+                        secure=COOKIE_SECURE, samesite="strict", path="/")
+    return {"authenticated": True, "csrf_token": csrf}
+
+@app.get("/api/auth/me")
+def me(session=Depends(require_session)):
+    return {"authenticated": True}
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response, session=Depends(require_session)):
+    token = request.cookies.get(SESSION_COOKIE, "")
+    with connect() as db:
+        db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(token),))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+    return {"authenticated": False}
+
+def _read_service(service: str):
+    with connect() as db:
+        row = db.execute("SELECT encrypted_json FROM service_settings WHERE service=?", (service,)).fetchone()
+    if not row:
+        return {}
+    return json.loads(decrypt_value(row["encrypted_json"]))
+
+def _public_service(service: str):
+    values = _read_service(service)
+    result = {"url": values.get("url", ""), "username": values.get("username", "")}
+    for key in SECRET_FIELDS:
+        value = values.get(key, "")
+        result[key + "_configured"] = bool(value)
+        result[key + "_masked"] = ("••••••••" if value else "")
+    result["configured"] = bool(values.get("url"))
+    return result
+
+@app.get("/api/settings/services")
+def get_services(session=Depends(require_session)):
+    return {name: _public_service(name) for name in sorted(SERVICE_NAMES)}
+
+@app.put("/api/settings/services/{service}")
+def save_service(service: str, body: ServiceBody, session=Depends(require_session)):
+    service = service.lower()
+    if service not in SERVICE_NAMES:
+        raise HTTPException(404, "Unknown service")
+    url = body.url.strip().rstrip("/")
+    if url:
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
+            raise HTTPException(400, "Enter a valid http:// or https:// service URL without embedded credentials.")
+    previous = _read_service(service)
+    values = {"url": url, "username": body.username.strip()}
+    for key in SECRET_FIELDS:
+        incoming = getattr(body, key)
+        values[key] = incoming if incoming else previous.get(key, "")
+    encrypted = encrypt_value(json.dumps(values))
+    with connect() as db:
+        db.execute("""INSERT INTO service_settings(service, encrypted_json, updated_at)
+                      VALUES (?, ?, CURRENT_TIMESTAMP)
+                      ON CONFLICT(service) DO UPDATE SET encrypted_json=excluded.encrypted_json,
+                      updated_at=CURRENT_TIMESTAMP""", (service, encrypted))
+    return _public_service(service)
+
+@app.delete("/api/settings/services/{service}")
+def clear_service(service: str, session=Depends(require_session)):
+    service = service.lower()
+    if service not in SERVICE_NAMES:
+        raise HTTPException(404, "Unknown service")
+    with connect() as db:
+        db.execute("DELETE FROM service_settings WHERE service=?", (service,))
+    return {"saved": True}
+
+# Serve the compiled React app from the same origin as the API.
+DIST_DIR = Path(__file__).resolve().parent.parent / "dist"
+if DIST_DIR.exists():
+    assets = DIST_DIR / "assets"
+    if assets.exists():
+        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @app.get("/{full_path:path}")
+    def frontend(full_path: str):
+        candidate = (DIST_DIR / full_path).resolve()
+        if full_path and candidate.is_file() and DIST_DIR.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(DIST_DIR / "index.html")

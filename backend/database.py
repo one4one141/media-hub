@@ -1,15 +1,24 @@
 import sqlite3
+from contextlib import contextmanager
 from .config import DATABASE_PATH
 
+@contextmanager
 def connect():
     db = sqlite3.connect(DATABASE_PATH)
     db.row_factory = sqlite3.Row
-    db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA foreign_keys=ON")
-    return db
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 def initialise():
     with connect() as db:
+        db.execute("PRAGMA journal_mode=WAL")
         db.executescript("""
         CREATE TABLE IF NOT EXISTS app_user (
             id INTEGER PRIMARY KEY CHECK (id = 1),
